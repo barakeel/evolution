@@ -325,7 +325,7 @@ fun worker s =
   let
     val wid = sti s
     val _ = (run_time := 0; node_counter := 0; node_counter01 := 0; 
-      node_counterprog := 0)
+      node_counterprog := 0; prog_skip := 0)
     val _ = app (fn (_,r) => r := 0.0) timerl_worker
     val (expname,trainfile,s3,s4,s5,s6) = 
       sextuple_of_list (readl (shmdir ^ "/param"))

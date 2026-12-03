@@ -134,11 +134,6 @@ fun compute_node_temp inputf cache exec (di,wi) =
     val i1 = (!layerf_glob) (wi - 1)
     val i2 = (!layerf_glob) (wi + 1)
     val _ = z_glob := (!layerf_glob) wi
-    val _ = (* to remove *)
-      if i1 = cache_empty orelse i2 = cache_empty 
-      orelse !z_glob = cache_empty then
-      raise Msg ("compute_node_temp: " ^ its di ^ " " ^ its wi)
-      else ()
   in
     exec (i1,i2)
   end
@@ -154,11 +149,6 @@ fun compute_node_once inputf cache pfn (di,wi) =
     val i1 = (!layerf_glob) (wi - 1)
     val i2 = (!layerf_glob) (wi + 1)
     val _ = z_glob := (!layerf_glob) wi
-    val _ = (* to remove *)
-      if i1 = cache_empty orelse i2 = cache_empty 
-      orelse !z_glob = cache_empty then
-      raise Msg ("compute_node_once: " ^ its di ^ " " ^ its wi)
-      else () 
     val fref = #2 (net_sub pfn (di,wi))
     val onew = (!fref) (i1,i2)
     val oref = net_sub cache (di,wi)
