@@ -16,6 +16,7 @@ sig
   (* stats *)
   val prog_skip : int ref
   val scaling : int
+  val node_counter : int ref
   
   (* net primitives *)
   val width_of_net : 'a net -> int
@@ -42,19 +43,17 @@ sig
   val recompute_alldep : pfn -> unit
   val update_prog_partial : pfn -> node -> (prog * int list * exec) -> unit
   
-  (* computing a single node *)
-  val recompute_node_unit : iv -> cache -> pfn -> node -> unit
-  val recompute_node : iv -> cache -> pfn -> node -> int
-  val reset_flag : bool ref
-  val resetl_glob : (unit -> unit) list ref
-  
+  (* compute node *)
+  val compute_node_once : 
+    (int -> int) -> int ref vector vector -> pfn -> node -> unit 
+    
   (* score *)
   val score_negpos : int * (int * int) -> int
-  val score_01 : cache -> pfn -> negpos -> node -> ex -> (negpos * negpos)
+  val score_01 : cache -> pfn -> negpos -> (node list * node list) -> ex -> (negpos * negpos)
   val score_prog : cache -> pfn -> node -> ex -> 
     (negpos * negpos) -> (prog * int list * exec) -> 
     (int * int * int * int)
-  val score_nodep : pfn -> ex -> (negpos * int)
+  val score_nodep : pfn -> (ex * cache) -> (negpos * int)
   
   (* inference *)
   val infer : pfn -> iv -> real

@@ -120,9 +120,23 @@ val constl = first_n 6 arityl
 val constl0 = map fst (filter (fn x => snd x = 0) constl)
 val constlpos = filter (fn x => snd x > 0) constl
 
+val id2 = get_id "2"
+val prog2 = Ins (id2,[])
+val id1 = get_id "1"
+val idmult = get_id "mult"
+val idmin = get_id "-"
+fun power2 n = 
+  if n <= 0 then Ins (id1,[]) else Ins(idmult,[prog2,power2 (n-1)])
+
+val l1 = List.tabulate (9, fn x => power2 (x+1));
+val l2 = map (fn x => Ins (idmin,[x])) l1;
+val test = l1 @ l2
+
 (* read random *)
 fun random_prog_size readb n = 
-  let val l0 = if readb then constl0 else arityl0 in
+  if readb then random_elem_seed test else (* test *)
+  let 
+    val l0 = if readb then constl0 else arityl0 in
   if n <= 1 then Ins (random_elem_seed l0,[]) else
   let
     val candl = filter (fn x => snd x <= n - 1) 
@@ -221,6 +235,12 @@ val sl3 = map fst (dict_sort compare_imin (map_assoc length sl2));
 val sl4 = map binl_of_idl (first_n 1000 sl3); 
 print_endline (its (sum_int (map length sl4)) ^ " examples");
 writel "aaa_test1000" (map ilts (shuffle sl4));
+
+map string_of_prog test;
+
+init_seed 1002030.0;
+!random_prog_glob 0;
+string_of_prog it;
 
 
 *)

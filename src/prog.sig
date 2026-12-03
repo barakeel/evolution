@@ -26,6 +26,7 @@ sig
   val binl_of_prog : prog -> int list
    
   (* random *)
+  val test : prog list
   val random_prog_glob : (int -> prog) ref
 
   (* oeis *)

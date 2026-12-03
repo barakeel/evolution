@@ -40,15 +40,6 @@ fun list_add3 x y = map (fn ((x1,x2,x3),(y1,y2,y3)) =>
 fun list_add4 x y = map (fn ((x1,x2,x3,x4),(y1,y2,y3,y4)) => 
   (x1+y1,x2+y2,x3+y3,x4+y4)) (combine_err (x,y)); 
 
-fun save_node pfn (di,wi) = 
-  let 
-    val (p,f,incoming,_) = net_sub pfn (di,wi) 
-    val (pold,fold,incomingold) = (!p,!f,!incoming)
-    fun restore () = (p := pold; f := fold; incoming := incomingold)
-  in
-    restore
-  end
-
 fun update_prog pfn p node = 
   let val (pref,fref,_,_) = net_sub pfn node in
     pref := p; fref := mk_exec p; update_sdep pfn node
@@ -64,10 +55,6 @@ fun sum_int4 l = case l of [] => (0,0,0,0) | (a1,b1,c1,d1) :: m =>
 
 val szip_prog = infts o zip_prog
 val sunzip_prog = unzip_prog o stinf
-
-fun apply_undo () = (app (fn f => f ()) (!resetl_glob); resetl_glob := [])
-fun net_all f net = Vector.all (fn v => Vector.all f v) net
-fun is_clean cache = net_all (fn x => !x = cache_empty) cache
 
 (* --------------------------------------------------------------------------
    Communication files
@@ -186,6 +173,9 @@ fun end_rt_dispatch () =
   dispatch_timer := !dispatch_timer + 
     (Time.toReal (Timer.checkRealTimer rt_dispatch) - !rt_dispatch_mem)
     
+val node_counter01 = ref 0    
+val node_counterprog = ref 0
+    
 (* --------------------------------------------------------------------------
    Statistics
    -------------------------------------------------------------------------- *)
@@ -193,20 +183,31 @@ fun end_rt_dispatch () =
 val r2 = rts_pad 2
 val r4 = rts_pad 4
 
-fun stats_worker wid rt iter =
+
+fun stats_worker wid exln rt iter =
   if iter = 0 orelse iter mod !stats_freq <> 0 then () else
   let
-    val ku = Real.round (int_div (!run_time) (iter * 1000))
+    fun irts r = its (Real.round r)
+    val ku = int_div (!run_time) (iter * 1000)
     val total = Time.toReal (Timer.checkRealTimer rt)
     val ti = total / Real.fromInt iter
-    fun f (x,t) = if !t < epsilon then NONE else 
-                    SOME (x ^ " " ^ r2 (!t), !t) 
-    val timers = String.concatWith "s, " 
+    fun f (x,t) = if (!t / total) < 0.01 then NONE else 
+                    SOME (x ^ " " ^ r2 ((!t / total) * 100.0), !t) 
+    val timers = String.concatWith "%, " 
       (map fst (dict_sort compare_rmax (List.mapPartial f timerl_worker))) 
-      ^ "s"
+      ^ "%"
+    val ni = int_div (!node_counter) iter / Real.fromInt exln
+    val ni01 = int_div (!node_counter01) iter / Real.fromInt exln
+    val niprog = int_div (!node_counterprog) iter / Real.fromInt exln
+    val skip = int_div (!prog_skip) iter / Real.fromInt exln
     val s =  
-      its iter ^ ": " ^ r2 (ti * 1000.0) ^ "ms/i, " ^ its ku ^ "ku/i, " ^
-       "total " ^ r2 total ^ "s, " ^ timers
+      its iter ^
+      "\ntotal " ^ r2 total ^ "s: " ^ timers ^
+      "\ntime per iteration: " ^ 
+      r2 (ti * 1000.0) ^ "ms, " ^ irts ku ^ "ku" ^ 
+      "\nnodes per example: " ^  
+      r2 ni ^ ", " ^ r2 ni01 ^ " 01, " ^ r2 niprog ^ " prog, " ^ 
+      r2 skip ^ " skip"
   in
     pe s; 
     if wid = 0 
@@ -217,12 +218,13 @@ fun stats_dispatcher rt iter =
   if iter = 0 orelse iter mod !stats_freq <> 0 then () else
   let
     val total = Time.toReal (Timer.checkRealTimer rt)
-    fun f (x,t) = if !t < epsilon then NONE else 
-                    SOME (x ^ " " ^ r2 (!t), !t) 
-    val timers = String.concatWith "s, " 
+    fun f (x,t) = if (!t / total) < 0.01 then NONE else 
+                    SOME (x ^ " " ^ r2 ((!t / total) * 100.0), !t) 
+    val timers = String.concatWith "%, " 
       (map fst (dict_sort compare_rmax (List.mapPartial f timerl_dispatcher))) 
-      ^ "s"
-    val s = "dispatcher " ^ its iter ^ ": total " ^ r2 total ^ "s, " ^ timers
+      ^ "%"
+    val s = "dispatcher " ^ its iter ^ 
+      "\ntotal " ^ r2 total ^ "s: " ^ timers
   in
     pe s; append_endline (expdir () ^ "/timer") s
   end
@@ -253,18 +255,15 @@ fun read_pdel pfn =
     (node, map f pl)
   end
 
-(* computes previous npl for each example *)
+(* also updates the network with the new winner result *)
 fun npexl_of pfn exl npl01 node =  
   let
-    val cache = init_cache pfn
-    fun f ((np0,np1),(inputv,obj)) =
-      let val x = recompute_node inputv cache pfn node in
-        apply_undo (); 
-        (if x = 0 then np0 else np1, (inputv,obj))
+    fun f ((np0,np1),((inputf,obj),cache)) =
+      let val () = compute_node_once inputf cache pfn node in
+        (if ! (net_sub cache node)  = 0 then np0 else np1,
+         ((inputf,obj),cache))
       end
-    val _ = reset_flag := true
     val npexl = map f (combine_err (npl01,exl))
-    val _ = reset_flag := false
   in
     npexl
   end
@@ -276,28 +275,35 @@ fun update_npexl pfn exl npl01o po = case npl01o of
         NONE => npexl 
       | SOME _ => npexl_of pfn exl npl01 node
       )
-  | NONE => map (fn x => (fst (score_nodep pfn x), x)) exl
+  | NONE => 
+    let val r = map (fn x => (fst (score_nodep pfn x), x)) exl in
+      node_counter := 0; r
+    end
 
 (* computes scores and memorizes npl01 for next round *)
-fun score_npex scorel cache pfn (node,pdel) (np,ex) = 
+fun score_npex scorel pfn (node,pdel) (np,(ex,cache)) = 
   let
+    val (di,wi) = node
+    val descl = descendant pfn (di,[wi])
+    val nodel = distrib descl
+    val tnodeline = last descl
+    val tnodel = map (fn x => (fst tnodeline, x)) (snd tnodeline)
+    val nodeold = !node_counter
     val np01 = total_time score01_timer 
-      (score_01 cache pfn np node) ex
-    val restore = save_node pfn node
+      (score_01 cache pfn np (nodel,tnodel)) ex
+    val _ = node_counter01 := !node_counter01 + (!node_counter - nodeold)
+    val nodeold = !node_counter
     val scl = total_time scoreprog_timer 
       (map (score_prog cache pfn node ex np01)) pdel
-    val _ = (apply_undo (); restore ())
+    val _ = node_counterprog := !node_counterprog + (!node_counter - nodeold)
   in
     scorel := list_add4 scl (!scorel); np01
   end
 
 fun score_npexl pfn (node,pdel) npexl =
   let
-    val _ = reset_flag := true
-    val cache = init_cache pfn
     val scorel = ref (List.tabulate (length pdel, fn _ => (0,0,0,0)))
-    val npl01 = map (score_npex scorel cache pfn (node,pdel)) npexl
-    val _ = reset_flag := false 
+    val npl01 = map (score_npex scorel pfn (node,pdel)) npexl
   in
     (!scorel,npl01)
   end
@@ -318,14 +324,18 @@ fun sextuple_of_list l = case l of
 fun worker s =
   let
     val wid = sti s
-    val _ = (run_time := 0; app (fn (_,r) => r := 0.0) timerl_worker)
+    val _ = (run_time := 0; node_counter := 0; node_counter01 := 0; 
+      node_counterprog := 0)
+    val _ = app (fn (_,r) => r := 0.0) timerl_worker
     val (expname,trainfile,s3,s4,s5,s6) = 
       sextuple_of_list (readl (shmdir ^ "/param"))
     val _ = expname_glob := expname
     val _ = init_seed (str s6)
     val (ncore,nprog,itertot) = (sti s3, sti s4, sti s5)
     val pfn = read_pfn (shmdir ^ "/pfn_init")
-    val exl = List.nth (cut_n ncore (read_exl trainfile), wid)
+    val exl' = List.nth (cut_n ncore (read_exl trainfile), wid)
+    val exl = map_assoc (fn _ => init_cache pfn) exl'
+    val exln = length exl
     val (recv_fn, send_fn, close_fn) =
       let
         val disp_in = TextIO.openIn (dispatcher_fifo wid)
@@ -347,7 +357,7 @@ fun worker s =
         val npexl = total_time npl_timer (update_npexl pfn exl npl01o) po
         val (scorel,npl01) = score_npexl pfn (node,pdel) npexl
         val _ = total_time write_worker_timer (send_fn iter) scorel
-        val _ = total_time stats_timer (stats_worker wid rt) iter
+        val _ = total_time stats_timer (stats_worker wid exln rt) iter
       in
         loop (SOME (npl01,npexl,node)) (iter + 1)
       end

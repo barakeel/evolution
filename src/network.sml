@@ -15,6 +15,8 @@ type negpos = int * int
    Debugging
    -------------------------------------------------------------------------- *)
  
+val node_counter = ref 0
+val fun_counter = ref 0
 fun npts (n,p) = (its n ^ " " ^ its p)
 fun nts (n,p) = (its n ^ "-" ^ its p)
 fun debugf f = if !debug_flag then pe (f ()) else ()
@@ -121,54 +123,69 @@ val reset_flag = ref false
 val resetl_glob = ref []
 val cache_empty = valOf Int.maxInt
 
+fun compute_node_temp inputf cache exec (di,wi) =
+  let
+    val _ = incr node_counter
+    val _ = inputf_glob := inputf    
+    val _ = layerf_glob := 
+      (if di = 0 then inputf else    
+       (layerv_glob := Vector.sub (cache,di-1); access_layer))
+    val _ = self_glob := wi
+    val i1 = (!layerf_glob) (wi - 1)
+    val i2 = (!layerf_glob) (wi + 1)
+    val _ = z_glob := (!layerf_glob) wi
+    val _ = (* to remove *)
+      if i1 = cache_empty orelse i2 = cache_empty 
+      orelse !z_glob = cache_empty then
+      raise Msg ("compute_node_temp: " ^ its di ^ " " ^ its wi)
+      else ()
+  in
+    exec (i1,i2)
+  end
+
 fun compute_node_once inputf cache pfn (di,wi) =
   let
+    val _ = incr node_counter
     val _ = inputf_glob := inputf    
     val _ = layerf_glob := 
       (if di = 0 then inputf else    
        (layerv_glob := Vector.sub(cache,di-1); access_layer))
     val _ = self_glob := wi
-    val (d,w) = dim_of_net cache
     val i1 = (!layerf_glob) (wi - 1)
     val i2 = (!layerf_glob) (wi + 1)
     val _ = z_glob := (!layerf_glob) wi
+    val _ = (* to remove *)
+      if i1 = cache_empty orelse i2 = cache_empty 
+      orelse !z_glob = cache_empty then
+      raise Msg ("compute_node_once: " ^ its di ^ " " ^ its wi)
+      else () 
     val fref = #2 (net_sub pfn (di,wi))
     val onew = (!fref) (i1,i2)
     val oref = net_sub cache (di,wi)
+    val oold = !oref
     val _ = if not (!reset_flag) then () else 
-      resetl_glob := (fn () => oref := cache_empty) :: !resetl_glob 
+      resetl_glob := (fn () => oref := oold) :: !resetl_glob 
   in
     oref := onew
   end
-
-fun compute_node inputf cache pfn di wi =
-  if ! (net_sub cache (di,wi)) <> cache_empty then () else
-  let 
-    val incoming = #3 (net_sub pfn (di,wi))
-    val _ = app (compute_node inputf cache pfn (di-1)) (!incoming) 
+  
+fun apply_undo () = (app (fn f => f ()) (!resetl_glob); resetl_glob := [])  
+  
+fun recompute_cone_undo inputf cache pfn (nodel,tnodel) =
+  let
+    fun f (di,wi) = compute_node_once inputf cache pfn (di,wi)
   in
-    compute_node_once inputf cache pfn (di,wi)
+    resetl_glob := [];
+    reset_flag := true; app f (tl nodel); reset_flag := false;
+    let val r = map_assoc (! o net_sub cache) tnodel in 
+      apply_undo (); r
+    end
   end
 
-fun recompute_node_unit inputf cache pfn (di,wi) =
-  let val x = net_sub cache (di,wi) in 
-    x := cache_empty; 
-    compute_node inputf cache pfn di wi
-  end
-  
-fun recompute_node inputf cache pfn (di,wi) =
-  let val x = net_sub cache (di,wi) in 
-    x := cache_empty; 
-    compute_node inputf cache pfn di wi;
-    !x
-  end
-  
 (* --------------------------------------------------------------------------
    Dependency graph
    -------------------------------------------------------------------------- *)
 
-(* todo: could replace with a set for better performance for large 
-number of connections *)
 fun dep_of_prog pfn (di,wi) p = 
   if di <= 0 then [] else
   let val w = width_of_net pfn in
@@ -252,39 +269,29 @@ fun score_negpos (obj,(neg,pos)) =
 (* --------------------------------------------------------------------------
    Compute what would be the score if the output of a program was 0 or 1
    -------------------------------------------------------------------------- *)
-
-fun negpos_inputf cache pfn tnodel inputf = 
-  negpos_vl (map_assoc (recompute_node inputf cache pfn) tnodel)
-  
-fun negpos_01 cache pfn (di,wi) inputf (nodel,tnodel) npd =
+   
+fun negpos_01 cache pfn inputf (nodel,tnodel) npd =
   let
     val x = net_sub cache (hd nodel)
     val xold = !x    
     fun f a = 
       let 
         val _ = x := a
-        val _ = app (recompute_node_unit inputf cache pfn) (tl nodel)
-        val vl = map_assoc (! o net_sub cache) tnodel
+        val vl = recompute_cone_undo inputf cache pfn (nodel,tnodel)
+        val _ = x := xold
       in
         negpos_vl vl
       end
     val r = if xold = 0 then (npd, f 1) else (f 0, npd)
-    val _ = x := cache_empty
   in
     r
   end
 
-fun score_01 cache pfn (nb,pb) (di,wi) (inputf,obj) = 
-  let 
-    val (depth,width) = dim_of_net pfn
-    val descl = descendant pfn (di,[wi])
-    val nodel = distrib descl
-    val tnodeline = last descl
-    val tnodel = map (fn x => (fst tnodeline, x)) (snd tnodeline)
-    val (nd,pd) = negpos_inputf cache pfn tnodel inputf
+fun score_01 cache pfn (nb,pb) (nodel,tnodel) (inputf,obj) = 
+  let
+    val (nd,pd) = negpos_vl (map_assoc (! o net_sub cache) tnodel)
+    val ((n0,p0),(n1,p1)) = negpos_01 cache pfn inputf (nodel,tnodel) (nd,pd)
     val (nh,ph) = (nb - nd, pb - pd)
-    val ((n0,p0),(n1,p1)) = 
-      negpos_01 cache pfn (di,wi) inputf (nodel,tnodel) (nd,pd)
     val np0 = (nh + n0, ph + p0) 
     val np1 = (nh + n1, ph + p1)
   in
@@ -306,17 +313,16 @@ fun accuracy (obj,(neg,pos)) =
   if obj <= 0 
   then (if neg > pos then 1 else 0)
   else (if pos > neg then 1 else 0)    
-       
-fun score_prog cache pfn (di,wi) (inputf,obj) (np0,np1) (p,dep,exec) =
+
+fun score_prog cache pfn node (inputf,obj) (np0,np1) (p,dep,exec) =
   let 
-    val (np,t) = if np0 = np1 then (np0,0) else
+    val (np,t) = 
+      if np0 = np1 then (incr prog_skip; (np0,0)) else
       let
-        val _ = update_prog_partial pfn (di,wi) (p,dep,exec) 
         val told = !run_time
-        val x = recompute_node inputf cache pfn (di,wi)
-        val tdiff = !run_time - told
+        val x = compute_node_temp inputf cache exec node
       in
-        (if x = 0 then np0 else np1, tdiff)
+        (if x = 0 then np0 else np1, !run_time - told)
       end
     val sc = score_negpos (obj,np)
     val acc = accuracy (obj,np)
@@ -329,12 +335,11 @@ fun score_prog cache pfn (di,wi) (inputf,obj) (np0,np1) (p,dep,exec) =
    Reference implementation with no optimizations
    -------------------------------------------------------------------------- *)
 
-fun score_nodep pfn (inputf,obj) =
-  let 
+fun score_nodep pfn ((inputf,obj),cache) =
+  let
     val (depth,width) = dim_of_net pfn
     val nodel = cartesian_product 
       (List.tabulate (depth,I)) (List.tabulate (width,I))
-    val cache = init_cache pfn
     val tnodel = List.tabulate (width, fn wi => (depth - 1, wi))
     val _ = app (compute_node_once inputf cache pfn) nodel
     fun f node = ! (net_sub cache node) 
@@ -397,9 +402,4 @@ fun decode pfn n =
   end;
 
 val (l,t) = add_time (decode pfn) 1000;
-
-
-
-
-
 *)
